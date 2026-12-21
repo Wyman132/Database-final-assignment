@@ -1,49 +1,86 @@
+import csv
+from collections import defaultdict
 import matplotlib.pyplot as plt
 
-configs = ['Baseline\n(Unencrypted)', 'RBAC +\nSHA-256 Integrity', 'RBAC + CSFLE\n(Encrypted)']
-write_ops = [98419.02, 98096.82, 89090.57]
-read_latency = [43.921, 48.9088, 49.5213]
-storage_mb = [6.48, 12.44, 21.43]
+LABELS = {
+    "baseline": "Baseline (Unencrypted)",
+    "rbac_tls": "RBAC + SHA-256 Integrity",
+    "field_encrypted": "RBAC + AES-256-GCM (CSFLE)",
+}
+COLORS = {
+    "baseline": "#2b5c8f",
+    "rbac_tls": "#3a8b6f",
+    "field_encrypted": "#c0392b",
+}
 
-plt.rcParams.update({'font.family': 'serif', 'font.size': 10})
+data = defaultdict(dict)
+scales = set()
 
-# Figure 1: Write Throughput
-fig, ax = plt.subplots(figsize=(5, 3.5), dpi=300)
-bars = ax.bar(configs, write_ops, color=['#2b5c8f', '#3a8b6f', '#c0392b'], width=0.55)
-ax.set_ylabel('Write Throughput (ops/sec)')
-ax.set_title('Write Throughput Across Security Configurations (N=50,000)')
-ax.set_ylim(0, 115000)
-ax.grid(axis='y', linestyle='--', alpha=0.5)
+with open("benchmark_results.csv", "r") as f:
+    for row in csv.DictReader(f):
+        n = int(row["dataset_size"])
+        m = row["mode"]
+        scales.add(n)
+        data[m][n] = {k: float(v) for k, v in row.items() if k not in ("mode", "dataset_size")}
+
+scales = sorted(scales)
+max_n = max(scales)
+plt.rcParams.update({"font.family": "serif", "font.size": 10})
+
+# Figure 1: Write Throughput at max scale (100K)
+fig, ax = plt.subplots(figsize=(5.5, 3.6), dpi=300)
+modes = ["baseline", "rbac_tls", "field_encrypted"]
+x_labels = [LABELS[m].replace(" (", "\n(") for m in modes]
+vals = [data[m][max_n]["write_ops_per_sec"] for m in modes]
+bars = ax.bar(x_labels, vals, color=[COLORS[m] for m in modes], width=0.52)
+ax.set_ylabel("Write Throughput (ops/sec)")
+ax.set_title(f"Write Throughput Across Configurations (N = {max_n:,})")
+ax.set_ylim(0, max(vals) * 1.18)
+ax.grid(axis="y", linestyle="--", alpha=0.5)
 for bar in bars:
     h = bar.get_height()
-    ax.text(bar.get_x() + bar.get_width()/2, h + 1800, f'{h:,.0f}', ha='center', va='bottom', fontsize=9)
+    ax.text(bar.get_x() + bar.get_width() / 2, h + max(vals) * 0.02, f"{h:,.0f}", ha="center", va="bottom", fontsize=9)
 plt.tight_layout()
-plt.savefig('fig1_write_throughput.png', dpi=300)
+plt.savefig("fig1_write_throughput.png", dpi=300)
 
-# Figure 2: Read Query Latency
-fig, ax = plt.subplots(figsize=(5, 3.5), dpi=300)
-bars = ax.bar(configs, read_latency, color=['#2b5c8f', '#3a8b6f', '#c0392b'], width=0.55)
-ax.set_ylabel('Average Read Latency (ms)')
-ax.set_title('Point-Query Latency Across Security Configurations')
-ax.set_ylim(0, 58)
-ax.grid(axis='y', linestyle='--', alpha=0.5)
-for bar in bars:
+# Figure 2: Read Query Latency vs. Dataset Size (Scalability)
+fig, ax = plt.subplots(figsize=(5.5, 3.6), dpi=300)
+for m in modes:
+    y = [data[m][n]["avg_read_latency_ms"] for n in scales]
+    ax.plot(scales, y, marker="o", linewidth=2, color=COLORS[m], label=LABELS[m])
+ax.set_xlabel("Dataset Size (number of records)")
+ax.set_ylabel("Average Read Latency (ms)")
+ax.set_title("Point-Query Latency Scaling (10K–100K Records)")
+ax.set_xticks(scales)
+ax.set_xticklabels([f"{n // 1000}K" for n in scales])
+ax.grid(True, linestyle="--", alpha=0.5)
+ax.legend(fontsize=8)
+plt.tight_layout()
+plt.savefig("fig2_read_latency_scaling.png", dpi=300)
+
+# Figure 3: Storage Overhead & CPU Utilization at max scale
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(7.2, 3.4), dpi=300)
+
+stor = [data[m][max_n]["total_storage_mb"] for m in modes]
+b1 = ax1.bar(["Baseline", "RBAC+\nSHA-256", "AES-256\nCSFLE"], stor, color=[COLORS[m] for m in modes], width=0.55)
+ax1.set_ylabel("Total Storage Size (MB)")
+ax1.set_title(f"Storage Size (N = {max_n:,})")
+ax1.set_ylim(0, max(stor) * 1.2)
+ax1.grid(axis="y", linestyle="--", alpha=0.5)
+for bar in b1:
     h = bar.get_height()
-    ax.text(bar.get_x() + bar.get_width()/2, h + 1.0, f'{h:.2f} ms', ha='center', va='bottom', fontsize=9)
-plt.tight_layout()
-plt.savefig('fig2_read_latency.png', dpi=300)
+    ax1.text(bar.get_x() + bar.get_width() / 2, h + max(stor) * 0.025, f"{h:.2f}", ha="center", va="bottom", fontsize=8)
 
-# Figure 3: Storage Overhead
-fig, ax = plt.subplots(figsize=(5, 3.5), dpi=300)
-bars = ax.bar(configs, storage_mb, color=['#2b5c8f', '#3a8b6f', '#c0392b'], width=0.55)
-ax.set_ylabel('Collection Storage Size (MB)')
-ax.set_title('Storage Footprint Overhead (N=50,000 Records)')
-ax.set_ylim(0, 26)
-ax.grid(axis='y', linestyle='--', alpha=0.5)
-for bar in bars:
+cpu = [data[m][max_n]["cpu_percent"] for m in modes]
+b2 = ax2.bar(["Baseline", "RBAC+\nSHA-256", "AES-256\nCSFLE"], cpu, color=[COLORS[m] for m in modes], width=0.55)
+ax2.set_ylabel("CPU Utilization (%)")
+ax2.set_title(f"Write CPU Usage (N = {max_n:,})")
+ax2.set_ylim(0, max(cpu) * 1.22 if max(cpu) > 0 else 100)
+ax2.grid(axis="y", linestyle="--", alpha=0.5)
+for bar in b2:
     h = bar.get_height()
-    ax.text(bar.get_x() + bar.get_width()/2, h + 0.5, f'{h:.2f} MB', ha='center', va='bottom', fontsize=9)
-plt.tight_layout()
-plt.savefig('fig3_storage_overhead.png', dpi=300)
+    ax2.text(bar.get_x() + bar.get_width() / 2, h + (max(cpu) * 0.025 if max(cpu) > 0 else 2), f"{h:.1f}%", ha="center", va="bottom", fontsize=8)
 
-print("Done! Created fig1_write_throughput.png, fig2_read_latency.png, fig3_storage_overhead.png")
+plt.tight_layout()
+plt.savefig("fig3_storage_cpu_overhead.png", dpi=300)
+print("Done! Generated fig1_write_throughput.png, fig2_read_latency_scaling.png, fig3_storage_cpu_overhead.png")
